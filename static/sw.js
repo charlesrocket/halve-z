@@ -21,6 +21,15 @@ const cacheList = [
   "/webfonts/hack-regular.woff2",
 ];
 
+function isCacheable(response) {
+  return (
+    response.ok &&
+    !response.redirected &&
+    response.status !== 206 &&
+    response.type === "basic"
+  );
+}
+
 async function cacheEach(cache, urls) {
   let success = true;
   for (const url of urls) {
@@ -59,51 +68,86 @@ onfetch = (event) => {
     return;
   }
 
-  if (!reqUrl.protocol.startsWith("http")) return;
-  if (reqUrl.hostname === "matrix.cactus.chat") return;
+  if (reqUrl.origin !== self.location.origin) return;
 
   console.info("Fetching", event.request.url);
 
-  event.respondWith(
-    (async () => {
-      const cache = await caches.open(cacheName);
-      const cachedResponse = await cache.match(event.request);
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(cacheName);
 
-      const networkFetch = (async () => {
         try {
           const networkResponse = await fetch(event.request);
 
-          if (
-            networkResponse.status < 400 &&
-            networkResponse.status !== 206 &&
-            networkResponse.type === "basic"
-          ) {
+          if (isCacheable(networkResponse)) {
             console.info("Caching response", event.request.url);
-            cache.put(event.request, networkResponse.clone());
+
+            event.waitUntil(
+              cache
+                .put(event.request, networkResponse.clone())
+                .catch((error) =>
+                  console.warn(
+                    "Failed to cache response",
+                    event.request.url,
+                    error
+                  ),
+                ),
+            );
           } else {
             console.info("Not caching response", event.request.url);
           }
 
           return networkResponse;
         } catch (error) {
-          console.error("Fetch failed", event.request.url, error);
-          throw error;
+          console.warn(
+            "Navigation fetch failed; falling back to cache",
+            event.request.url,
+            error,
+          );
+
+          const cachedResponse = await cache.match(event.request);
+          return cachedResponse || cache.match("/offline/");
         }
-      })();
+      })(),
+    );
+
+    return;
+  }
+
+  event.respondWith(
+    (async () => {
+      const cache = await caches.open(cacheName);
+      const cachedResponse = await cache.match(event.request);
+
+      const networkFetch = fetch(event.request, { cache: "no-cache" }).then(
+        async (networkResponse) => {
+          if (isCacheable(networkResponse)) {
+            await cache.put(event.request, networkResponse.clone());
+          }
+
+          return networkResponse;
+        },
+      );
 
       if (cachedResponse) {
-        networkFetch.catch((error) => {
-          console.warn("Revalidation failed", event.request.url, error);
-        });
+        event.waitUntil(
+          networkFetch.catch((error) =>
+            console.warn("Revalidation failed", event.request.url, error),
+          ),
+        );
 
         return cachedResponse;
       }
 
       try {
         return await networkFetch;
-      } catch {
-        console.warn("Network is offline");
-        return cache.match("/offline/");
+      } catch (error) {
+        if (navigator.onLine) {
+          console.warn("Network fetch failed", event.request.url, error);
+        }
+
+        return new Response("", { status: 504, statusText: "Offline" });
       }
     })(),
   );
