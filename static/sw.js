@@ -70,6 +70,13 @@ onfetch = (event) => {
 
   if (reqUrl.origin !== self.location.origin) return;
 
+  if (
+    event.request.headers.has("range") ||
+    ["video", "audio"].includes(event.request.destination)
+  ) {
+    return;
+  }
+
   console.info("Fetching", event.request.url);
 
   if (event.request.mode === "navigate") {
@@ -90,7 +97,7 @@ onfetch = (event) => {
                   console.warn(
                     "Failed to cache response",
                     event.request.url,
-                    error
+                    error,
                   ),
                 ),
             );
