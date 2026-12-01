@@ -12,24 +12,21 @@ if ("serviceWorker" in navigator) {
       });
 
       if (registration.installing) {
-        showToast("Installing Sevice Worker", "warning");
-        console.info("Service Worker installing");
-        navigator.serviceWorker.ready.then((registration) => {
-          console.info("Service Worker requesting precache");
-          registration.active.postMessage({
-            payload: precacheList,
-            type: "PRECACHE",
-          });
-        });
+        showToast("Installing Service Worker", "warning");
       } else if (registration.waiting) {
-        showToast("Sevice Worker waiting", "info");
-        console.info("Service worker waiting");
-      } else if (registration.active) {
-        console.info("Service worker active");
+        showToast("Service Worker waiting", "info");
+      }
+
+      const readyReg = await navigator.serviceWorker.ready;
+      if (readyReg.active) {
+        readyReg.active.postMessage({
+          type: "PRECACHE",
+          payload: precacheList,
+        });
       }
     } catch (error) {
-      showToast("Sevice Worker registration failed", "error");
-      console.error("Service worker registration failed", error);
+      showToast("Service Worker registration failed", "error");
+      console.error(error);
     }
   });
 }
@@ -37,11 +34,11 @@ if ("serviceWorker" in navigator) {
 const broadcast = new BroadcastChannel("hzsw-channel");
 broadcast.onmessage = (event) => {
   if (event.data && event.data.type === "SW_PRECACHE") {
-    showToast("Precache started", "warning");
+    showToast("Pre-cache started", "warning");
   } else if (event.data && event.data.type === "SW_PRECACHE_FINISH") {
-    showToast("Precache completed ", "success");
+    showToast("Pre-cache completed ", "success");
   } else if (event.data && event.data.type === "SW_PRECACHE_ERR") {
-    showToast("Precache error", "error");
+    showToast("Pre-cache error", "error");
   } else if (event.data && event.data.type === "SW_ACTIVATED") {
     showToast("Service Worker activated", "info");
   } else if (event.data && event.data.type === "SW_INSTALL_FINISH") {

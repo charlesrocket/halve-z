@@ -161,21 +161,24 @@ onfetch = (event) => {
 };
 
 onmessage = (event) => {
-  if (event.data?.type === "PRECACHE") {
-    const data = [...new Set(event.data.payload)];
-    broadcast.postMessage({ type: "SW_PRECACHE" });
-    console.info("Precache started", data);
-    event.waitUntil(
-      (async () => {
-        const cache = await caches.open(cacheName);
-        const success = await cacheEach(cache, data);
+  if (event.data?.type !== "PRECACHE") return;
+  const data = [...new Set(event.data.payload)];
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(cacheName);
+      const misses = [];
+      for (const url of data) {
+        if (!(await cache.match(url))) misses.push(url);
+      }
 
-        broadcast.postMessage({
-          type: success ? "SW_PRECACHE_FINISH" : "SW_PRECACHE_ERR",
-        });
-      })(),
-    );
-  }
+      if (!misses.length) return;
+      broadcast.postMessage({ type: "SW_PRECACHE" });
+      const success = await cacheEach(cache, misses);
+      broadcast.postMessage({
+        type: success ? "SW_PRECACHE_FINISH" : "SW_PRECACHE_ERR",
+      });
+    })(),
+  );
 };
 
 onactivate = (event) => {
