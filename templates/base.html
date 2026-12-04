@@ -55,7 +55,7 @@
     <div class="block-right">
       {% block nav %}
       <div id="nav-container">
-      <nav class="nav-bar" role="navigation">
+      <nav class="nav-bar">
         <ul class="nav-menu">
           <li{% if active_path == "/" %} class="nav-active"{% endif %}><a href="{{ "/" | safe }}">Home</a></li>
           {% if config.extra.menu.posts == true %}
@@ -108,11 +108,11 @@
   {% endblock right %}
   {% block footer %}
     {% if config.extra.footer.enabled == true %}
-    <section class="footer-content">
+    <div class="footer-content">
       {% set current_year = now() | date(format="%Y") %}
       <footer id="footer-block">
         {% if config.extra.footer.links %}
-        <nav class="nav-footer" role="navigation">
+        <nav class="nav-footer">
           <ul class="footer-links" aria-label="footer links">
             <li><a href="{{ "/" | safe }}">index</a></li>
             {%- if config.generate_sitemap %}<li><a href="/sitemap.xml">sitemap</a></li>{% endif %}
@@ -127,7 +127,7 @@
         <p>Powered by <a href="https://www.getzola.org" target="_blank">Zola</a> & <a href="https://halve-z.netlify.app" target="_blank">Halve-Z</a></p>
         {% endif %}
       </footer>
-    </section>
+    </div>
     {% endif %}
   {% endblock footer %}
     </div>
