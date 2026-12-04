@@ -1,13 +1,15 @@
 "use strict";
 
-const broadcast = new BroadcastChannel("hzsw-channel");
-const cacheName = "v21";
-const cacheList = [
-  "/",
-  "/offline/",
+const VERSION = "v2";
+const CACHE_PREFIX = "hz-";
+const CACHE_NAME = `${CACHE_PREFIX}${VERSION}`;
+const OFFLINE_URL = "/offline/";
+const NAVIGATION_TIMEOUT_MS = 5000;
+
+const CORE_ASSETS = ["/", OFFLINE_URL, "/notifications.js", "/manifest.json"];
+
+const OPTIONAL_ASSETS = [
   "/404.html",
-  "/notifications.js",
-  "/manifest.json",
   "/webfonts/Jersey10-Regular.woff2",
   "/webfonts/Pixeboy.woff2",
   "/webfonts/PressStart2P-latin-v15.woff2",
@@ -21,6 +23,16 @@ const cacheList = [
   "/webfonts/hack-regular.woff2",
 ];
 
+const broadcast = new BroadcastChannel("hzsw-channel");
+
+function notify(type) {
+  try {
+    broadcast.postMessage({ type });
+  } catch (error) {
+    console.warn("Failed to broadcast", type, error);
+  }
+}
+
 function isCacheable(response) {
   return (
     response.ok &&
@@ -30,171 +42,299 @@ function isCacheable(response) {
   );
 }
 
-async function cacheEach(cache, urls) {
-  let success = true;
-  for (const url of urls) {
+const describe = (request) =>
+  typeof request === "string" ? request : request.url;
+
+async function cacheMatch(request) {
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    return await cache.match(request);
+  } catch (error) {
+    console.warn("Cache lookup failed", describe(request), error);
+    return undefined;
+  }
+}
+
+async function cachePut(request, response) {
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.put(request, response);
+  } catch (error) {
+    console.warn("Failed to cache", describe(request), error);
+  }
+}
+
+async function fetchAndCache(cache, url) {
+  console.info("Caching", url);
+  const response = await fetch(new Request(url, { cache: "no-cache" }));
+  if (!isCacheable(response)) {
+    throw new Error(`Not cacheable: ${url} (${response.status})`);
+  }
+
+  await cache.put(url, response);
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new DOMException("Timed out", "TimeoutError")),
+      ms,
+    );
+  });
+
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function normalizeUrls(payload) {
+  if (!Array.isArray(payload)) return [];
+  const urls = new Set();
+  for (const item of payload) {
+    if (typeof item !== "string" || !item.trim()) continue;
     try {
-      console.info("Caching", url);
-      await cache.add(url);
+      const url = new URL(item.trim(), self.location.origin);
+      if (url.origin !== self.location.origin) continue;
+
+      url.hash = "";
+      urls.add(url.pathname + url.search);
     } catch (error) {
-      console.error("Failed to cache", url, error);
-      success = false;
+      console.debug("Ignoring invalid precache entry", item, error);
     }
   }
 
-  return success;
+  return [...urls];
 }
 
-oninstall = (event) => {
+self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
-      const cache = await caches.open(cacheName);
-      const success = await cacheEach(cache, cacheList);
-      broadcast.postMessage({
-        type: success ? "SW_INSTALL_FINISH" : "SW_INSTALL_ERR",
-      });
+      try {
+        const cache = await caches.open(CACHE_NAME);
+        await Promise.all(CORE_ASSETS.map((url) => fetchAndCache(cache, url)));
+
+        const results = await Promise.allSettled(
+          OPTIONAL_ASSETS.map((url) => fetchAndCache(cache, url)),
+        );
+
+        results.forEach((result, i) => {
+          if (result.status === "rejected") {
+            console.warn(
+              "Optional asset not cached",
+              OPTIONAL_ASSETS[i],
+              result.reason,
+            );
+          }
+        });
+
+        notify("SW_INSTALL_FINISH");
+      } catch (error) {
+        console.error("Service worker install failed", error);
+        notify("SW_INSTALL_ERR");
+        throw error;
+      }
     })(),
   );
-};
+});
 
-onfetch = (event) => {
-  if (event.request.method !== "GET") return;
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    (async () => {
+      if (self.registration.navigationPreload) {
+        try {
+          await self.registration.navigationPreload.enable();
+        } catch (error) {
+          console.warn("Navigation preload unavailable", error);
+        }
+      }
+
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key !== CACHE_NAME && key.startsWith(CACHE_PREFIX))
+          .map((key) => {
+            console.info("Removing old cache", key);
+            return caches.delete(key);
+          }),
+      );
+
+      await self.clients.claim();
+      notify("SW_ACTIVATED");
+    })(),
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+
+  if (request.method !== "GET") return;
+  if (request.headers.has("range")) return;
+  if (request.cache === "only-if-cached" && request.mode !== "same-origin")
+    return;
+
   let reqUrl;
-
   try {
-    reqUrl = new URL(event.request.url);
-  } catch (e) {
-    console.error("Failed to parse URL", event.request.url, e);
+    reqUrl = new URL(request.url);
+  } catch (error) {
+    console.error("Failed to parse URL", request.url, error);
     return;
   }
 
   if (reqUrl.origin !== self.location.origin) return;
 
-  if (
-    event.request.headers.has("range") ||
-    ["video", "audio"].includes(event.request.destination)
-  ) {
-    return;
-  }
-
-  console.info("Fetching", event.request.url);
-
-  if (event.request.mode === "navigate") {
-    event.respondWith(
-      (async () => {
-        const cache = await caches.open(cacheName);
-
-        try {
-          const networkResponse = await fetch(event.request);
-
-          if (isCacheable(networkResponse)) {
-            console.info("Caching response", event.request.url);
-
-            event.waitUntil(
-              cache
-                .put(event.request, networkResponse.clone())
-                .catch((error) =>
-                  console.warn(
-                    "Failed to cache response",
-                    event.request.url,
-                    error,
-                  ),
-                ),
-            );
-          } else {
-            console.info("Not caching response", event.request.url);
-          }
-
-          return networkResponse;
-        } catch (error) {
-          console.warn(
-            "Navigation fetch failed; falling back to cache",
-            event.request.url,
-            error,
-          );
-
-          const cachedResponse = await cache.match(event.request);
-          return cachedResponse || cache.match("/offline/");
-        }
-      })(),
-    );
-
-    return;
-  }
+  console.info("Fetching", request.url);
 
   event.respondWith(
-    (async () => {
-      const cache = await caches.open(cacheName);
-      const cachedResponse = await cache.match(event.request);
+    request.mode === "navigate"
+      ? networkFirstNavigation(event)
+      : staleWhileRevalidate(event),
+  );
+});
 
-      const networkFetch = fetch(event.request, { cache: "no-cache" }).then(
-        async (networkResponse) => {
-          if (isCacheable(networkResponse)) {
-            await cache.put(event.request, networkResponse.clone());
-          }
+async function networkFirstNavigation(event) {
+  const { request } = event;
 
-          return networkResponse;
-        },
+  const network = (async () => {
+    let response;
+    try {
+      response = await event.preloadResponse;
+    } catch (error) {
+      console.warn(
+        "Navigation preload failed (normal fetch)",
+        request.url,
+        error,
+      );
+    }
+
+    if (response?.type === "error") {
+      console.warn(
+        "Navigation preload returned an error response",
+        request.url,
       );
 
-      if (cachedResponse) {
-        event.waitUntil(
-          networkFetch.catch((error) =>
-            console.warn("Revalidation failed", event.request.url, error),
-          ),
-        );
+      response = undefined;
+    }
 
-        return cachedResponse;
-      }
+    response ||= await fetch(request);
 
+    if (isCacheable(response)) {
+      console.info("Caching response", request.url);
+      event.waitUntil(cachePut(request, response.clone()));
+    } else {
+      console.info("Not caching response", request.url);
+    }
+
+    return response;
+  })();
+
+  event.waitUntil(network.catch(() => {}));
+
+  try {
+    return await withTimeout(network, NAVIGATION_TIMEOUT_MS);
+  } catch (error) {
+    console.warn("Navigation falling back to cache", request.url, error);
+
+    const cached = await cacheMatch(request);
+    if (cached) return cached;
+
+    if (error.name === "TimeoutError") {
       try {
-        return await networkFetch;
-      } catch (error) {
-        if (navigator.onLine) {
-          console.warn("Network fetch failed", event.request.url, error);
-        }
-
-        return new Response("", { status: 504, statusText: "Offline" });
+        return await network;
+      } catch (networkError) {
+        console.warn("Network failed after timeout", request.url, networkError);
       }
-    })(),
-  );
-};
+    }
 
-onmessage = (event) => {
-  if (event.data?.type !== "PRECACHE") return;
-  const data = [...new Set(event.data.payload)];
-  event.waitUntil(
-    (async () => {
-      const cache = await caches.open(cacheName);
-      const misses = [];
-      for (const url of data) {
-        if (!(await cache.match(url))) misses.push(url);
-      }
+    return (
+      (await cacheMatch(OFFLINE_URL)) ||
+      new Response("Offline mode", {
+        status: 503,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      })
+    );
+  }
+}
 
-      if (!misses.length) return;
-      broadcast.postMessage({ type: "SW_PRECACHE" });
-      const success = await cacheEach(cache, misses);
-      broadcast.postMessage({
-        type: success ? "SW_PRECACHE_FINISH" : "SW_PRECACHE_ERR",
-      });
-    })(),
-  );
-};
+async function staleWhileRevalidate(event) {
+  const { request } = event;
+  const cached = await cacheMatch(request);
 
-onactivate = (event) => {
-  event.waitUntil(
-    (async () => {
-      const keys = await caches.keys();
-      await Promise.all(
-        keys.map(async (cache) => {
-          if (cache !== cacheName) {
-            console.info("Removing old cache", cache);
-            return caches.delete(cache);
-          }
-        }),
-      );
+  const update = (async () => {
+    const response = await fetch(request, { cache: "no-cache" });
+    if (isCacheable(response)) {
+      event.waitUntil(cachePut(request, response.clone()));
+    }
 
-      broadcast.postMessage({ type: "SW_ACTIVATED" });
-    })(),
-  );
-};
+    return response;
+  })();
+
+  if (cached) {
+    event.waitUntil(
+      update.catch((error) =>
+        console.warn("Revalidation failed", request.url, error),
+      ),
+    );
+
+    return cached;
+  }
+
+  try {
+    return await update;
+  } catch (error) {
+    if (navigator.onLine) {
+      console.warn("Network fetch failed", request.url, error);
+    }
+
+    return new Response("", { status: 504, statusText: "Offline" });
+  }
+}
+
+let precacheQueue = Promise.resolve();
+
+self.addEventListener("message", (event) => {
+  const type = event.data?.type;
+
+  if (type === "SKIP_WAITING") {
+    self.skipWaiting();
+    return;
+  }
+
+  if (type !== "PRECACHE") return;
+
+  const payload = event.data.payload;
+  precacheQueue = precacheQueue
+    .then(() => precache(payload))
+    .catch((error) => {
+      console.error("Precache failed", error);
+      notify("SW_PRECACHE_ERR");
+    });
+
+  event.waitUntil(precacheQueue);
+});
+
+async function precache(payload) {
+  const urls = normalizeUrls(payload);
+  if (!urls.length) return;
+
+  const cache = await caches.open(CACHE_NAME);
+  const missing = [];
+  for (const url of urls) {
+    if (!(await cache.match(url))) missing.push(url);
+  }
+
+  if (!missing.length) return;
+
+  console.info("Precache started", missing);
+  notify("SW_PRECACHE");
+
+  let success = true;
+  for (const url of missing) {
+    try {
+      await fetchAndCache(cache, url);
+    } catch (error) {
+      success = false;
+      console.warn("Failed to precache", url, error);
+    }
+  }
+
+  notify(success ? "SW_PRECACHE_FINISH" : "SW_PRECACHE_ERR");
+}
