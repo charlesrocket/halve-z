@@ -100,15 +100,33 @@
   <meta property="og:url" content="{{ page_url | safe }}">
   <meta property="og:site_name" content="{{ config.title | safe }}">
   <link rel="canonical" href="{{ page_url | safe }}">
-  {%- if page is defined and page.extra.image %}{% if page.extra.image is matching(pat="^http[s]?://") %}{% set image = page.extra.image %}{% else %}{% set image = page.path ~ page.extra.image %}{% endif %}
-  <meta property="og:image" content="{{ image | safe }}">
-  <meta name="twitter:card" content="{{ image | safe }}">
-  <meta name="twitter:image" content="{{ image | safe }}">
-  {%- else %}
-  <meta name="twitter:card" content="{{ "/" ~ config.extra.logo | safe }}">
-  <meta name="twitter:image" content="{{ "/" ~ config.extra.logo | safe }}">
-  <meta property="og:image" content="{{ "/" ~ config.extra.logo | safe }}">
-  {%- endif %}
+  {%- set _og_base = config.base_url | trim_end(pat="/") -%}
+  {%- if page is defined and page.extra.image -%}
+    {%- if page.extra.image is matching(pat="^http[s]?://") -%}
+      {%- set og_image = page.extra.image -%}
+    {%- elif page.extra.image is starting_with(pat="/") -%}
+      {%- set og_image = _og_base ~ page.extra.image -%}
+    {%- else -%}
+      {%- set og_image = page.permalink | trim_end(pat="/") ~ "/" ~ page.extra.image -%}
+    {%- endif -%}
+  {%- elif category_image -%}
+    {%- if category_image is matching(pat="^http[s]?://") -%}
+      {%- set og_image = category_image -%}
+    {%- else -%}
+      {%- set og_image = _og_base ~ category_image -%}
+    {%- endif -%}
+  {%- elif default_post_image -%}
+    {%- if default_post_image is matching(pat="^http[s]?://") -%}
+      {%- set og_image = default_post_image -%}
+    {%- else -%}
+      {%- set og_image = _og_base ~ default_post_image -%}
+    {%- endif -%}
+  {%- else -%}
+    {%- set og_image = _og_base ~ "/" ~ config.extra.logo -%}
+  {%- endif -%}
+  <meta property="og:image" content="{{ og_image | safe }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="{{ og_image | safe }}">
   <meta name="twitter:title" content="{% if page is defined and page.title %}{{ page.title | safe }}{% else %}{{ config.title | safe }}{% endif %}">
   {%- if page is defined and page.extra.subtitle %}<meta name="twitter:description" content="{{ page.extra.subtitle | striptags | safe }}">{% endif %}
   {%- if config.extra.twitter %}<meta name="twitter:site" content="@{{ config.extra.twitter | safe }}">
